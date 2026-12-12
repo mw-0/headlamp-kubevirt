@@ -123,29 +123,63 @@ export async function saveClusterConfig(
   });
 }
 
+/**
+ * Last config read per cluster, kept for the browser session. A page that mounts again (e.g. going
+ * back to the Overview) starts from it instead of an empty config, so settings such as
+ * metricsDisabled do not flicker; the hook still re-reads the ConfigMap in the background.
+ */
+const configCache = new Map<string, Omit<ClusterConfigState, 'loaded'>>();
+
+/** For tests. */
+export function clearClusterConfigCache(): void {
+  configCache.clear();
+}
+
+/** Initial hook state for a cluster: the cached config (loaded) or an empty, not-loaded one. */
+export function initialClusterConfigState(cluster: string | null | undefined): ClusterConfigState {
+  const cached = configCache.get(cluster || '');
+  if (cached) return { ...cached, loaded: true };
+  return { data: {}, namespace: DEFAULT_KUBEVIRT_NAMESPACE, loaded: false, error: null };
+}
+
 /** React hook: the cluster-wide plugin config of the current cluster, plus a reload function. */
 export function useClusterConfig(): ClusterConfigState & { reload: () => void } {
-  const [state, setState] = useState<ClusterConfigState>({
-    data: {},
-    namespace: DEFAULT_KUBEVIRT_NAMESPACE,
-    loaded: false,
-    error: null,
-  });
-  const [generation, setGeneration] = useState(0);
   // Each cluster has its own ConfigMap: reload when the user switches cluster
   const cluster = K8s.useCluster();
+  const key = cluster || '';
+  // State is tagged with its cluster: right after a switch (before the effect below runs), the
+  // previous cluster's config must not be shown, not even for one render
+  const [state, setState] = useState<{ key: string; value: ClusterConfigState }>(() => ({
+    key,
+    value: initialClusterConfigState(key),
+  }));
+  const [generation, setGeneration] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
-    setState(s => ({ ...s, data: {}, loaded: false, error: null }));
+    // Known cluster: keep showing its cached config while refreshing; unknown: start empty
+    setState({ key, value: initialClusterConfigState(key) });
     readClusterConfig().then(result => {
-      if (!cancelled) setState({ ...result, loaded: true });
+      if (cancelled) return;
+      if (!result.error) {
+        configCache.set(key, result);
+        setState({ key, value: { ...result, loaded: true } });
+        return;
+      }
+      // Read failed (e.g. 502): keep the last good config of this cluster, if any, rather than
+      // falling back to an empty one (which would turn metrics back on, isolation off, ...)
+      const last = configCache.get(key);
+      setState({
+        key,
+        value: last ? { ...last, error: result.error, loaded: true } : { ...result, loaded: true },
+      });
     });
     return () => {
       cancelled = true;
     };
-  }, [generation, cluster]);
+  }, [generation, key]);
 
   const reload = useCallback(() => setGeneration(g => g + 1), []);
-  return { ...state, reload };
+  const current = state.key === key ? state.value : initialClusterConfigState(key);
+  return { ...current, reload };
 }
