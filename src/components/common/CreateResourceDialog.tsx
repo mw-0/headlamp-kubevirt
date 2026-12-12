@@ -532,6 +532,7 @@ export default function CreateResourceDialog({
                 color="warning"
                 size="small"
                 variant="outlined"
+                sx={{ height: 'auto', py: 0.5, '& .MuiChip-label': { whiteSpace: 'normal' } }}
               />
             )}
             <Button

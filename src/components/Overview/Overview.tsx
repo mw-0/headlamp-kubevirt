@@ -18,8 +18,10 @@ import {
 import React, { useState } from 'react';
 import { KubeListResponse, PrometheusQueryResult } from '../../types';
 import { useMetricsEndpoint } from '../../utils/metricsEndpoint';
+import { formatBytes } from '../../utils/quantity';
 import { sanitizePromQL } from '../../utils/sanitize';
-import { formatBytes, PvcSizes, pvcSizes, vmStorageTotal } from '../../utils/vmStorage';
+import { totalGuestMemory } from '../../utils/vmMemory';
+import { PvcSizes, pvcSizes, vmStorageTotal } from '../../utils/vmStorage';
 import MetricsEndpointConfig from '../common/MetricsEndpointConfig';
 import VirtualMachineInstanceMigration from '../Migrations/VirtualMachineInstanceMigration';
 import VirtualMachine from '../VirtualMachines/VirtualMachine';
@@ -398,36 +400,9 @@ export default function VirtualizationOverview() {
     if (!vms || !Array.isArray(vms)) {
       return { memory: 0 };
     }
-
-    let totalMemory = 0;
-
-    vms.forEach(vm => {
-      try {
-        const spec = vm.jsonData?.spec?.template?.spec;
-
-        // Memory from domain.memory.guest
-        const memStr = spec?.domain?.memory?.guest;
-        if (memStr) {
-          // Parse memory string (e.g., "2Gi", "512Mi", "4G")
-          const memMatch = memStr.match(/^(\d+(?:\.\d+)?)([KMGT]i?)/);
-          if (memMatch) {
-            const value = parseFloat(memMatch[1]);
-            const unit = memMatch[2];
-            let bytes = value;
-            if (unit === 'K' || unit === 'Ki') bytes *= 1024;
-            else if (unit === 'M' || unit === 'Mi') bytes *= 1024 * 1024;
-            else if (unit === 'G' || unit === 'Gi') bytes *= 1024 * 1024 * 1024;
-            else if (unit === 'T' || unit === 'Ti') bytes *= 1024 * 1024 * 1024 * 1024;
-            totalMemory += bytes;
-          }
-        }
-      } catch (e) {
-        console.warn('Failed to parse VM resources:', e);
-      }
-    });
-
     return {
-      memory: totalMemory,
+      // Same rule as the VM forms: memory.guest, else requests/limits (older VMs); 4G = 4e9 bytes
+      memory: totalGuestMemory(vms.map(vm => vm.jsonData?.spec?.template?.spec?.domain)),
     };
   }, [vms]);
 

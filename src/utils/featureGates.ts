@@ -54,7 +54,14 @@ export async function loadFeatureGates() {
     listeners.forEach(listener => listener());
   } catch (error) {
     if (gatesCluster !== cluster) return;
-    // 403/404 (no access / KubeVirt not installed) will not change on retry: fail open at once
+    // 404: KubeVirt is not installed on this cluster - nothing to wait for, don't retry
+    if ((error as { status?: number })?.status === 404) {
+      featureGatesLoaded = true;
+      retryCount = 0;
+      listeners.forEach(listener => listener());
+      return;
+    }
+    // 403 (no access) will not change on retry either: fail open at once
     if (!isFinalApiError(error) && retryCount < MAX_RETRIES) {
       retryCount++;
       console.debug(
