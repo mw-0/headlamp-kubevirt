@@ -49,8 +49,22 @@ interface CreateResourceDialogProps {
     editMode?: boolean;
     showErrors?: boolean;
   }) => React.ReactElement;
-  /** Returns true if the resource is valid and can be created */
-  validate?: (resource: KubeResourceBuilder) => boolean;
+  /**
+   * Returns true if the resource is valid and can be created. A string means it is not, and is
+   * shown next to the Save button as the reason.
+   */
+  validate?: (resource: KubeResourceBuilder) => boolean | string;
+}
+
+/** Snackbar text for a failed save, including the API server's reason. */
+export function saveErrorMessage(error: unknown, editMode: boolean): string {
+  const action = editMode ? 'update' : 'create';
+  const status = (error as { status?: number })?.status;
+  if (editMode && status === 409) {
+    return 'Failed to update resource: it was changed by someone else since this dialog was opened. Close and reopen the dialog to load the latest version, then make your change again.';
+  }
+  const message = (error as Error)?.message;
+  return message ? `Failed to ${action} resource: ${message}` : `Failed to ${action} resource.`;
 }
 
 export default function CreateResourceDialog({
@@ -77,7 +91,23 @@ export default function CreateResourceDialog({
   const [showDiffOnly, setShowDiffOnly] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const isValid = validate ? validate(resource) : true;
+  const validation = validate ? validate(resource) : true;
+  const isValid = validation === true;
+
+  // Always edit the latest version of the resource: the dialog stays mounted between uses, so
+  // take a fresh copy of initialResource each time it opens (not just on first mount). A stale
+  // copy shows old values and its old resourceVersion makes the save fail with a conflict.
+  const latestInitialResource = React.useRef(initialResource);
+  latestInitialResource.current = initialResource;
+  useEffect(() => {
+    if (open) {
+      setResource(latestInitialResource.current);
+      setYamlContent('');
+      setYamlError(null);
+      setShowErrors(false);
+      setDirty(false);
+    }
+  }, [open]);
 
   // Sync initialTab when dialog opens
   useEffect(() => {
@@ -164,9 +194,7 @@ export default function CreateResourceDialog({
       onClose();
     } catch (error: unknown) {
       console.error(`Failed to ${editMode ? 'update' : 'create'} resource:`, error);
-      enqueueSnackbar(`Failed to ${editMode ? 'update' : 'create'} resource.`, {
-        variant: 'error',
-      });
+      enqueueSnackbar(saveErrorMessage(error, editMode), { variant: 'error' });
     }
   };
 
@@ -474,10 +502,13 @@ export default function CreateResourceDialog({
             {showErrors && !isValid && (
               <Chip
                 icon={<Icon icon="mdi:alert-circle-outline" />}
-                label="Some required fields are missing"
+                label={
+                  typeof validation === 'string' ? validation : 'Some required fields are missing'
+                }
                 color="warning"
                 size="small"
                 variant="outlined"
+                sx={{ height: 'auto', py: 0.5, '& .MuiChip-label': { whiteSpace: 'normal' } }}
               />
             )}
             <Button
@@ -640,6 +671,10 @@ export default function CreateResourceDialog({
                 variant="contained"
                 onClick={() => {
                   setReviewOpen(false);
+                  if (validate && !isValid) {
+                    setShowErrors(true);
+                    return;
+                  }
                   handleSave();
                 }}
                 startIcon={<Icon icon="mdi:check" />}
